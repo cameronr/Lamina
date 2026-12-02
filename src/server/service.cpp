@@ -832,7 +832,10 @@ void Service::load() {
     }
     bool counted = true;
     try {
-        Ticket place{engine_turn_, std::nullopt, 0, true, next_ticket_.fetch_add(1), mono_s()};   // a load queues on the turn as requests do, in one number space
+        // a load queues on the turn as requests do, in one number space. The wait has no hooks: unlike a run's,
+        // the route's client cannot cancel it, so a disconnected client keeps its seat for the load's duration.
+        // Accepted knowingly: loads are short and rare beside runs, and at worst the line carries one load
+        Ticket place{engine_turn_, std::nullopt, 0, true, next_ticket_.fetch_add(1), mono_s()};
         const Hold turn = engine_turn_.acquire(place).first;
         {
             std::lock_guard<std::mutex> lk(status_mu);
