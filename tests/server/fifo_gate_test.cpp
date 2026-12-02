@@ -332,6 +332,39 @@ int main() {
         check(f.line.depth() == 0, "and the line is empty again after everyone is served");
     }
 
+    {   // a release landing while the waiter's own hooks run must not cost the line a slice: the release
+        // happens while the tick sleeps (its window, guaranteed), and the wait that parks after it owes the
+        // line nothing - the choice is re-read when it parks, so it wakes at once instead of at the slice end
+        Fixture f;
+        f.held = f.line.acquire(f.taken).first;
+        std::atomic<bool> inside{false}, granted{false};
+        double elapsed = 0.0;
+        std::thread waiter([&] {
+            FifoGate::Hooks h;
+            h.tick_s = 5.0;   // the turn's own slice: a missed wakeup here is a 5 s stall on this line
+            bool first = true;
+            h.tick = [&] {
+                if (first) {
+                    first = false;
+                    inside = true;
+                    std::this_thread::sleep_for(std::chrono::seconds(1));   // the release lands inside this
+                }
+                return true;
+            };
+            Ticket place(f.line, std::nullopt, 1);
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto [held, why] = f.line.acquire(place, h);
+            elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            granted = static_cast<bool>(held) && why == Abort::kNone;
+        });
+        until([&] { return inside.load(); });
+        f.held.release();   // the line frees while the waiter's tick is still asleep
+        waiter.join();
+        check(granted, "and the waiter is the one that took the released line");
+        check(elapsed < 2.5, "a release during the hooks wakes the wait without waiting out the slice");
+        std::printf("  %-78s %.2f s\n", "the wait slept for", elapsed);
+    }
+
     {   // the cost the notify_all trades away, reported so the trade is a measured one: 500 waiters on a real
         // mutex, one hand-off chain, grant order == arrival order (the real clock here, and bounded waits)
         Fixture f;
