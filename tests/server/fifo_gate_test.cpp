@@ -103,10 +103,13 @@ struct Fixture {
 };
 
 // the queue knob's tier, as the engine builds it: prompts under it join the short class, and long ones age into it
-// after the wait window so the knob cannot starve the prompts it itself delayed
+// after the wait window so the knob cannot starve the prompts it itself delayed. A re-admission (ranked false) sits
+// behind every ranked place, and the same aging window is its escape into the short class at its own arrival place
 FifoGate::Tier short_first_tier() {
     return [](const Ticket& t) {
-        if (t.meta() <= 10 || g_clock.load() - t.since() >= 30.0) return 0;
+        const bool aged = g_clock.load() - t.since() >= 30.0;
+        if (!t.ranked()) return aged ? 0 : (1 << 28);
+        if (t.meta() <= 10 || aged) return 0;
         return 1;
     };
 }
@@ -258,6 +261,26 @@ int main() {
         f.join(3, Opts{.meta = 5});
         f.held.release();
         check(f.order() == std::vector<int>({1, 2, 3}), "an aged prompt joins the short class and is served oldest first");
+    }
+
+    {   // the same window is the re-admission's escape: behind every ranked place only until it ages, never after
+        Fixture f(short_first_tier());
+        f.held = f.line.acquire(f.taken).first;
+        f.join(1, Opts{.meta = 4000, .ranked = false, .since = g_clock.load() - 100.0});
+        f.join(2, Opts{.meta = 5});
+        f.join(3, Opts{.meta = 5});
+        f.held.release();
+        check(f.order() == std::vector<int>({1, 2, 3}), "an aged re-admission joins the short class and beats fresh arrivals");
+    }
+
+    {   // ... at its own arrival place: it never passes what already waited, aged or not
+        Fixture f(short_first_tier());
+        f.held = f.line.acquire(f.taken).first;
+        f.join(1, Opts{.meta = 5, .since = g_clock.load() - 100.0});
+        f.join(2, Opts{.meta = 4000, .ranked = false, .since = g_clock.load() - 40.0});
+        f.join(3, Opts{.meta = 5});
+        f.held.release();
+        check(f.order() == std::vector<int>({1, 2, 3}), "an aged re-admission still waits behind the places that joined first");
     }
 
     {   // a re-admission place never ranks above a fresh arrival - not even inside the knob's own short class
