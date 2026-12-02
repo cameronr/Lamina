@@ -219,7 +219,6 @@ private:
     void cache_line(const std::string& line);
     void parse_done(const std::string& line);
     EngineSilent silent(const std::string& what);
-    json& figures();   ///< where parse_done writes: `last`, or this thread's with batch slots
     void count_done();
 
     // ---- --batch (engine_batch.cpp): several requests at once in the engine's batch slots
@@ -264,6 +263,11 @@ private:
         slot_cv_.notify_all();
     }
 
+    // and the figures an engine line writes, so queue_slot_test can feed one a malformed BDONE the way the
+    // pump and cleanup do: a parse that threw used to skip the caller's slot release
+    json& figures();   ///< where parse_done and apply_bdone write: `last`, or this thread's with batch slots
+    void apply_bdone(const std::vector<std::string>& f);
+
   private:
     /// LAMINA_ADMIT_SHORT_FIRST's order as a Tier: null (one tier) when the knob is unset, and the knob's own
     /// short/aged classes when it is; shared by both lines so a slot never sits idle while its front waits for
@@ -272,7 +276,6 @@ private:
     void control(Cancel& cancel, const std::function<void(int32_t)>& on_token, const std::function<bool()>& stop_when,
                  const std::function<void()>& on_quiet, const std::function<void()>& beat);
     std::string drain_control(const std::string& until, int born, double timeout_s = 300.0);
-    void apply_bdone(const std::vector<std::string>& f);
     std::string bdone_after_eos(int slot, double wait_s = 2.0);
     void release_slot_when_done(int slot, std::optional<std::vector<int32_t>> stream);
     void park_slot(int slot);

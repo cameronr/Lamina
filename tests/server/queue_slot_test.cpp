@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <sstream>
 #include <optional>
 #include <string>
 #include <thread>
@@ -40,6 +41,18 @@ public:
     void open(int n) { test_open_slots(n); }
     void give_back(int b) { test_free_slot(b); }
     bool hold_lines(Cancel& cancel, Hold& lines) { return take_control(cancel, 10, lines, false, [] {}); }
+
+    // engine lines into figures, the way the pump and cleanup hand them over
+    void apply_line(const std::string& line) {
+        std::vector<std::string> f;
+        std::istringstream in(line);
+        for (std::string w; in >> w;) f.push_back(w);
+        apply_bdone(f);
+    }
+    int64_t figure_i(const std::string& key) {
+        json& l = figures();
+        return l.contains(key) && l[key].is_number() ? l[key].get<int64_t>() : -1;
+    }
 
     // one waiter's whole stay in the slot line: the slot it claimed, when it came back, and the CPU its thread spent
     bool get_slot(int& slot, double& cpu, double& until, size_t plen = 10, bool re_entry = false) {
@@ -145,6 +158,21 @@ int main() {
         check(t2_at > 0.0 && t1_at > t2_at, "the fresh arrival went ahead of the slot line's re-entry");
         if (t1_done && t2_done)
             std::printf("  %-78s re-entry %.2f s, fresh %.2f s\n", "claim times after the release", t1_at - rel_at, t2_at - rel_at);
+    }
+
+    // ---- the figures a BDONE line writes: one malformed field must not throw (this parse runs inside
+    // cleanup(), and an exception thrown there skipped the slot's release paths below it) ----
+    {
+        Slots eng3;
+        eng3.open(1);
+        eng3.apply_line("BDONE 0 12 stop 340.5");
+        check(eng3.figure_i("generated") == 12, "a well-formed BDONE writes its figures");
+        bool threw = false;
+        try {
+            eng3.apply_line("BDONE 0 99999999999999999999 stop 1.0");   // 20 digits: past int64's reach
+        } catch (...) { threw = true; }
+        check(!threw, "a produced count that overflows int64 does not throw");
+        check(eng3.figure_i("generated") == 12, "and it leaves the standing figure untouched");
     }
 
     std::printf("%s\n", g_fail ? "FAILURES" : "all ok");
