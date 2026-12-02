@@ -7,7 +7,8 @@ GPU, and the release archives from cmake --install.
                                                  CUDA_PATH and PATH for the later steps; elsewhere CUDACXX names it)
     python .github/ci.py build                  build-portable/: every program and test, and the image encoder (the
                                                  portable preset: the release's GPUs, for other PCs)
-    python .github/ci.py test                   the tests that need no GPU: ctest -L cpu, the tools' unit tests
+    python .github/ci.py test                   the tests that need no GPU: ctest -L cpu, the tools' unit tests, the
+                                                server's python tests (where LAMINA_TEST_GGUF names a model)
     python .github/ci.py package [--version V]  dist/lamina-V-bin-<os>-cuda-<x.y>-<cpu>.zip (.tar.gz on Linux), flat:
                                                  the server with the CUDA runtime linked in, the script that
                                                  downloads Flash-Next's draft layer and the licenses, NVIDIA's among
@@ -204,6 +205,12 @@ def test():
     run([tool("ctest"), "--test-dir", BUILD, "-L", "cpu", "--output-on-failure", "--timeout", "900"], env=env())
     # the tools' tests (requirements.txt), from the checkout's folder as CONTRIBUTING.md runs them
     run([sys.executable, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"], cwd=ROOT, env=env())
+    # the server's python tests: the mock engine answers from its scripts, but the tokenizer (and the queue
+    # ordering test) read a real model file, so they run wherever LAMINA_TEST_GGUF names one
+    if os.environ.get("LAMINA_TEST_GGUF"):
+        run([sys.executable, "-m", "unittest", "discover", "-s", "tests/server", "-p", "test_*.py"], cwd=ROOT, env=env())
+    else:
+        print("[ci] LAMINA_TEST_GGUF names no model: skipping the server's python tests (they need a GGUF for the tokenizer)")
 
 
 def write_archive(base: Path, folder: Path) -> Path:
