@@ -494,17 +494,25 @@ bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<in
         {
             std::unique_lock<std::mutex> lk(slot_mu_);
             if (!pick_slot(prompt)) {
-                if (kEngineStallS && !admit_said && slots_.front_wait_s(mono()) >= *kEngineStallS) {
-                    // #1603, and now it names the front of the line's wait: the one request the message is about
+                if (kEngineStallS && !admit_said && slots_.front(place) && slots_.front_wait_s(mono()) >= *kEngineStallS) {
+                    // #1603, from the one request the message is about: only the front of the line prints it (every
+                    // other waiter used to print the same note too, once each, during one stall), and it names the
+                    // oldest wait as well as the front's - with the short-first knob on, the front can be a place
+                    // that joined after a longer one still waiting behind it
                     admit_said = true;
                     std::string busy, claims, ending;
                     for (int b = 0; b < batch_; ++b)
                         if ((*slot_busy_)[(size_t) b]) busy += (busy.empty() ? "" : ", ") + std::to_string(b);
                     for (const int b : slot_claims_) claims += (claims.empty() ? "" : ", ") + std::to_string(b);
                     for (const int b : *slot_releasing_) ending += (ending.empty() ? "" : ", ") + std::to_string(b);
-                    char buf[64];
-                    std::snprintf(buf, sizeof buf, "%.0f", slots_.front_wait_s(mono()));
-                    say(std::string("[lamina] parallel: a request has waited ") + buf + " s for a free slot (busy: [" +
+                    const double now = mono();
+                    const double front_s = slots_.front_wait_s(now), oldest_s = slots_.oldest_wait_s(now);
+                    char buf[96];
+                    if (oldest_s > front_s + 0.05)
+                        std::snprintf(buf, sizeof buf, "%.0f s (the longest wait in the line, %.0f s)", front_s, oldest_s);
+                    else
+                        std::snprintf(buf, sizeof buf, "%.0f s", front_s);
+                    say(std::string("[lamina] parallel: a request has waited ") + buf + " for a free slot (busy: [" +
                         busy + "], in use: [" + claims + "], ending: [" + ending + "]) (issue #1603)");
                 }
                 reap_orphan_slots();

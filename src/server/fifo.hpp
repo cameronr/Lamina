@@ -183,6 +183,9 @@ public:
     size_t depth() const { return line_.size(); }             ///< the metrics' waiting/admitting, derived not counted
     double front_wait_s(double now) const;                    ///< the front's wait: #1603's stall log, about the one
                                                               /// request the message is about
+    double oldest_wait_s(double now) const;                   ///< the longest wait in the line, rank aside: with the
+                                                              /// short-first knob on the ranked front can be younger
+                                                              /// than a place behind it, so the stall log says both
     bool empty() const { return line_.empty(); }
     /// does any place in the line match? (#656: is a much shorter prompt waiting)
     template <class F>
@@ -237,6 +240,13 @@ inline double FifoGate::front_wait_s(double now) const {
     for (const Ticket* e : line_)
         if (best == nullptr || std::make_pair(tier_of(*e), e->seq_) < std::make_pair(tier_of(*best), best->seq_)) best = e;
     return best == nullptr ? 0.0 : now - best->since_;
+}
+
+inline double FifoGate::oldest_wait_s(double now) const {
+    const Ticket* oldest = nullptr;   // the plain arrival record, not the ranked front: who is waiting the longest
+    for (const Ticket* e : line_)
+        if (oldest == nullptr || e->since_ < oldest->since_) oldest = e;
+    return oldest == nullptr ? 0.0 : now - oldest->since_;
 }
 
 inline void FifoGate::take_locked(const Ticket& place) {

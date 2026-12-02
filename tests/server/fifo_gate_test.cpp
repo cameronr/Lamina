@@ -325,8 +325,23 @@ int main() {
             std::lock_guard<std::mutex> lk(f.mu);
             check(f.line.depth() == 6, "depth() is exact after concurrent joins");
             check(f.line.front_wait_s(2000.0) == 300.0, "front_wait_s() is the front of the line's own wait");
+            check(f.line.front(*f.waiters[5].t), "front() names that same place");
+            check(!f.line.front(*f.waiters[0].t), "front() refuses the rest of the line");
         }
         f.held.release();
+        {   // with the knob's Tier on, the ranked front is not the oldest waiter: the front-gated stall log (#1603)
+            // reads the oldest wait next to the front's, so the note cannot understate the stall it reports
+            std::mutex mu;
+            std::condition_variable cv;
+            FifoGate line(mu, cv, short_first_tier(), [] { return g_clock.load(); });
+            g_clock = 3000.0;
+            Ticket long_behind{line, std::nullopt, 4000, true, 8000, 2972.0};   // long, 28 s in: not aged yet, tier 1
+            Ticket short_front{line, std::nullopt, 5, true, 9000, 2975.0};      // short, 25 s in: tier 0, the front
+            std::lock_guard<std::mutex> lk(mu);
+            check(line.front(short_front) && !line.front(long_behind), "the knob's short class fronts the line");
+            check(line.front_wait_s(3000.0) == 25.0, "the front's own wait is the short place's");
+            check(line.oldest_wait_s(3000.0) == 28.0, "...and oldest_wait_s() names the longer wait behind it");
+        }
         f.order();
         std::lock_guard<std::mutex> lk(f.mu);
         check(f.line.depth() == 0, "and the line is empty again after everyone is served");
@@ -375,7 +390,13 @@ int main() {
         std::vector<int> want;
         for (int k = 1; k <= 500; ++k) want.push_back(k);
         check(f.order() == want, "500 waiters, one hand-off: linearizable, arrival order exactly");
-        std::printf("  %-78s %.1f ms, 500 waiters\n", "notify_all cost", (mono() - t0) * 1000.0);
+        const double cost_ms = (mono() - t0) * 1000.0;
+        // the ceiling on the notify_all trade, pinned so a slowdown cannot land quietly: the chain is O(n^2)
+        // scans and wakes by design (the alternatives cost the simplicity the fairness story rests on), and it
+        // lands on slot_mu_ for the batch gates. Measured here at ~160 ms; 1 s catches a 6x regression without
+        // flickering on a loaded runner
+        check(cost_ms < 1000.0, "and the hand-off chain stays within its pinned ceiling");
+        std::printf("  %-78s %.1f ms, 500 waiters\n", "notify_all cost", cost_ms);
     }
 
     std::printf("%s\n", g_fail ? "FAILURES" : "all ok");
