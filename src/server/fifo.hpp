@@ -128,14 +128,19 @@ private:
 class FifoGate {
 public:
     /// the optional order: a smaller tier goes first, ties by arrival; nullptr, the default, is one tier (pure
-    /// arrival order), which is what every gate uses unless an operator set LAMINA_ADMIT_SHORT_FIRST. With a Tier
-    /// set, a place that came back for the lines (ranked false) ranks below every ranked one, so the knob neither
-    /// lifts a mid-flight request nor lets it re-barge. Read under the gate's mutex at the moment of the take, so
-    /// it may age a place into another tier while it waits.
+    /// arrival order), which is what every gate uses unless an operator set LAMINA_ADMIT_SHORT_FIRST. The function
+    /// owns the whole order, re-admissions (ranked false) included: the engine's knob keeps those behind every
+    /// ranked place until their age in LAMINA_ADMIT_MAX_WAIT_S joins them to the long class at their own seq, so
+    /// they neither pass what waited when they parked, nor re-barge, nor wait unbounded. Read under the gate's
+    /// mutex at the moment of the take, so a place may age into another tier while it waits.
     using Tier = std::function<int(const Ticket&)>;
     /// the clock for the stamps and deadlines, mono() by default. Injectable so the ordering tests are exact and
     /// sleep-free; acquire() still waits in real time.
     using Clock = std::function<double()>;
+
+    /// the rank a Tier sends re-admissions to while they wait: above every tier the knob itself forms. Once the
+    /// aging window passes, a Tier returns a real tier for them instead (see admit_tier) - their wait has a bound.
+    static constexpr int kUnrankedTier = 1 << 28;
 
     /// what a wait does while it waits. tick_s: how often to re-check (the solo turn's 10 s, the control lines'
     /// 0.5 s). tick: "still worth waiting?" - false abandons with Abort::kGone; it is the caller's cancel flag and,
@@ -188,7 +193,7 @@ private:
     friend class Hold;
     friend class Ticket;
     // the ordering rules:
-    //   rank(e)   = { tier_ ? (ranked_ ? tier_(*e) : kWorstTier) : 0, e->seq_ }   // tier first, then arrival
+    //   rank(e)   = { tier_ ? tier_(*e) : 0, e->seq_ }   // tier first (the Tier's own call on every place), then arrival
     //   front_(e) = rank(e) is the minimum over the places still in the line (ties: the one that joined first)
     //   may_take  = !owned_ && front_(e)                                          // progress: the front is never refused
     // A rank is computed at the moment of the take and never stored, so an aging place moves up without the line
@@ -198,7 +203,6 @@ private:
     void take_locked(const Ticket& place);
     void leave_locked(const Ticket& place);
     double now_locked() const { return now_ ? now_() : mono(); }
-    static constexpr int kWorstTier = 1 << 28;   ///< a re-admission's rank when a Tier exists: behind every tier
     inline static constexpr double kBeatS = 10.0;
 
     std::mutex* mu_;
@@ -215,8 +219,7 @@ inline FifoGate::FifoGate(std::mutex& mu, std::condition_variable& cv, Tier tier
     : mu_(&mu), cv_(&cv), tier_(std::move(tier)), now_(std::move(clock)) {}
 
 inline int FifoGate::tier_of(const Ticket& e) const {
-    if (tier_ == nullptr) return 0;
-    return e.ranked_ ? tier_(e) : kWorstTier;
+    return tier_ == nullptr ? 0 : tier_(e);
 }
 
 inline bool FifoGate::front_locked(const Ticket& place) const {

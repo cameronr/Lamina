@@ -231,7 +231,8 @@ private:
     /// the control lines, in arrival order, with heartbeats; false when the client left and the caller ends the
     /// request quietly. `ctl` keeps the hold for the leg that reads (it is the `holding` bool it replaces: empty,
     /// and this does not own the lines). A fresh place per call: a read that gave way re-asks behind everyone
-    /// waiting then (`re_admission`: the ranked flag, so the short-first knob neither lifts it nor lets it barge).
+    /// waiting then (`re_admission`: the ranked flag, so the short-first knob neither lifts it nor lets it barge;
+    /// the knob's aging window alone can rescue such a leg, and only past what already waited).
     bool take_control(Cancel& cancel, size_t plen, Hold& ctl, bool re_admission, const std::function<void()>& beat);
     /// LAMINA_ADMIT_SHORT_FIRST's order as a Tier: null (one tier) when the knob is unset, and the knob's own
     /// short/aged classes when it is; shared by both lines so a slot never sits idle while its front waits for

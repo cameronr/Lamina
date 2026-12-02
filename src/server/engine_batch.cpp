@@ -168,12 +168,15 @@ std::pair<int, int> LaminaEngine::admission() {
 
 FifoGate::Tier LaminaEngine::admit_tier() {
     // LAMINA_ADMIT_SHORT_FIRST: prompts under it join the short class, and a long one ages into it after
-    // LAMINA_ADMIT_MAX_WAIT_S so the knob cannot starve its own delayed prompts (that clause's only job now)
+    // LAMINA_ADMIT_MAX_WAIT_S so the knob cannot starve its own delayed prompts. The same window rescues a
+    // re-admission (ranked false): behind every ranked place until it ages, then the short class at its own seq,
+    // which passes nobody that waited when it parked and bounds the wait of the leg that is holding a slot
     const int64_t short_first = admit_short_first();
     if (short_first <= 0) return nullptr;
     return [short_first](const Ticket& t) {
-        if (t.meta() <= short_first) return 0;
-        if (kAdmitMaxWaitS && mono() - t.since() >= *kAdmitMaxWaitS) return 0;
+        const bool aged = kAdmitMaxWaitS && mono() - t.since() >= *kAdmitMaxWaitS;
+        if (!t.ranked()) return aged ? 0 : FifoGate::kUnrankedTier;
+        if (t.meta() <= short_first || aged) return 0;
         return 1;
     };
 }
@@ -182,7 +185,8 @@ bool LaminaEngine::take_control(Cancel& cancel, size_t plen, Hold& ctl, bool re_
                                 const std::function<void()>& beat) {
     // the control lines (one prompt read at a time), in arrival order, with heartbeats; false when cancelled.
     // Nobody barges: whoever asked first takes the lines, and the knob's tier only moves who is "first" among the
-    // fresh arrivals (a re-admission never ranks above one, which is what makes BYIELD's promise actually hold)
+    // fresh arrivals. A re-admission ranks behind those until its age joins it to the short class at its own place
+    // (admit_tier), which keeps BYIELD's promise and still bounds the wait of a leg that holds a slot
     for (;;) {
         Ticket place{ctl_, cancel.queue_deadline, (int64_t) plen, !re_admission};
         auto [held, why] = ctl_.acquire(place, FifoGate::Hooks{
