@@ -236,6 +236,24 @@ private:
     /// the knob's aging window alone can rescue such a leg, and only past what already waited).
     bool take_control(Cancel& cancel, size_t plen, Hold& ctl, bool re_admission, const std::function<void()>& beat);
 
+    /// a free batch slot, as generate's legs wait for one: whoever started waiting first takes the next that
+    /// frees; the control lines are given back while waiting (the caller takes them again for the BGEN). True on
+    /// claim (slot set), false when the client left; check_deadline throws on the queue wait's deadline.
+    bool wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
+                       const std::function<void()>& check_deadline, const std::function<void()>& beat);
+
+    // queue_slot_test drives the slot wait without an engine process: n slots' state as start_batch() builds it
+    // (with the pump's line source already ended, so no lines and no reader thread linger), and giving a busy
+    // slot back the way the background BDONE wait does
+    void test_open_slots(int n) { batch_ = n; out_ = std::make_shared<LineChannel>(); out_->close(); start_batch(); }
+    void test_free_slot(int b) {
+        {
+            std::lock_guard<std::mutex> lk(slot_mu_);
+            (*slot_busy_)[(size_t) b] = false;
+        }
+        slot_cv_.notify_all();
+    }
+
   private:
     /// LAMINA_ADMIT_SHORT_FIRST's order as a Tier: null (one tier) when the knob is unset, and the knob's own
     /// short/aged classes when it is; shared by both lines so a slot never sits idle while its front waits for
