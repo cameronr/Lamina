@@ -243,9 +243,17 @@ private:
                        const std::function<void()>& check_deadline, const std::function<void()>& beat);
 
     // queue_slot_test drives the slot wait without an engine process: n slots' state as start_batch() builds it
-    // (with the pump's line source already ended, so no lines and no reader thread linger), and giving a busy
-    // slot back the way the background BDONE wait does
-    void test_open_slots(int n) { batch_ = n; out_ = std::make_shared<LineChannel>(); out_->close(); start_batch(); }
+    // (its channels and pump aside: they only carry lines no test sends, and an unjoined pump would end the test
+    // process), and giving a busy slot back the way the background BDONE wait does
+    void test_open_slots(int n) {
+        batch_ = n;
+        for (int b = 0; b < n; ++b) slot_order_.push_back(b);
+        slot_busy_ = std::make_shared<std::vector<bool>>((size_t) n, false);
+        slot_releasing_ = std::make_shared<std::set<int>>();
+        slot_held_ = std::make_shared<std::vector<std::vector<int32_t>>>((size_t) n);
+        slot_used_.assign((size_t) n, 0.0);
+        slot_live_.assign((size_t) n, nullptr);
+    }
     void test_free_slot(int b) {
         {
             std::lock_guard<std::mutex> lk(slot_mu_);
