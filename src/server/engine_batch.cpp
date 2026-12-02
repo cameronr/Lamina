@@ -466,14 +466,16 @@ std::optional<int> LaminaEngine::pick_slot(const std::vector<int32_t>& prompt) {
 
 bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
                                  const std::function<void()>& check_deadline, bool re_entry) {
-    [[maybe_unused]] const bool was_re_entry = re_entry;   // Q8: not yet honored, every place joins ranked
     // a free slot (they free themselves at BDONE, which needs no control lines): whoever started waiting for one
     // first takes the next that frees (the front of slots_' line claims, and pick_slot's placement stays this
     // prompt's own question: the free list is slot_busy_ alone, so being first is never a dead end). With none
     // free the control lines are given back while waiting: a slot can be held by a read that gave way and needs
-    // them to go on. True on claim (slot set); false when the client left; check_deadline throws on the wait's
-    // deadline, as generate built it
-    const Ticket place{slots_, std::nullopt, (int64_t) prompt.size()};   // no deadline: check_deadline() is the request's own
+    // them to go on. A re-entry (the refused BGEN trying another slot, a leg that went back to the solo path)
+    // joins unranked, as every other re-admission does: the short-first knob keeps it behind the fresh arrivals
+    // until its own age in LAMINA_ADMIT_MAX_WAIT_S joins it to the short class at its own place (admit_tier).
+    // True on claim (slot set); false when the client left; check_deadline throws on the wait's deadline, as
+    // generate built it
+    const Ticket place{slots_, std::nullopt, (int64_t) prompt.size(), !re_entry};   // no deadline: check_deadline() is the request's own
     bool admit_said = false;
     for (;;) {
         check_deadline();
@@ -571,6 +573,7 @@ void LaminaEngine::generate_batched(const std::vector<int32_t>& ids, int64_t max
     }
     born = gen_;
     std::optional<int> slot, reserved;
+    bool slot_rejoin = false;   // this leg has held a slot before: later joins of the slot line are re-admissions
     std::optional<size_t> gen0;
     std::string phase = "none";   // solo -> (admit -> slot); "none" once the engine has finished with this request
     bool stop_sent = false, cont = false;
@@ -719,7 +722,8 @@ void LaminaEngine::generate_batched(const std::vector<int32_t>& ids, int64_t max
             }
             json* live = nullptr;
             for (;;) {
-                if (!slot && !wait_for_slot(cancel, ctl, prompt, slot, check_deadline)) return;
+                if (!slot && !wait_for_slot(cancel, ctl, prompt, slot, check_deadline, slot_rejoin)) return;
+                slot_rejoin = true;   // any later join of this line is a leg coming back for a slot, not a first ask
                 if (slot && !ctl && !take_control(cancel, prompt.size(), ctl, true, beat)) return;   // claimed without the lines: the BGEN below needs them
                 if (yielded_) {   // it gave way: the others waiting then go first
                     {
