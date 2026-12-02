@@ -3,8 +3,8 @@
 // The server lets one request at a time onto the engine's solo turn and one at a time onto the engine's control
 // lines, and one request per free batch slot. Each of those is a line of waiters, and none of them was a line: all
 // three were a timed_mutex any waiter could race for, a waiter sleeping in the kernel re-armed behind everybody, and
-// a request that arrived later took the line the moment it freed (.queue-repro/starve.py measured six requests
-// waiting from t=1.0 overtaken at the release by six that arrived at t=10).
+// a request that arrived later took the line the moment it freed (tests/server/test_queue_fairness.py is the
+// standing check of that shape: waiters queued during one long turn must all be served before later arrivals).
 //
 // What a line needs is a place, and the rule that only the front of the line may take. That is the whole mechanism
 // here. The four acquirer shapes the server has are four methods, not four modules: acquire() with Hooks (a wait
@@ -34,7 +34,7 @@
 //      every take or abandonment removes one place. Who waits longest needs no timeout to enforce it.
 //
 // The gate throws no exceptions of the server's own (this file takes nothing from engine.hpp, which includes it):
-// a caller throws its own reason, from the Abort value acquire() gives back or the Ticket's expired().
+// a caller throws its own reason from the Abort value acquire() gives back.
 #pragma once
 
 #include "sync.hpp"
@@ -110,12 +110,9 @@ public:
     ~Ticket();                              ///< leaves the line; idempotent with leave()
 
     void leave();                           ///< give the place up now
-    void set_meta(int64_t meta);            ///< the prompt grew between legs (a continued request's read)
-    uint64_t seq() const { return seq_; }   ///< the arrival stamp the line is ordered by
     double since() const { return since_; } ///< when the place was stamped: the wait times and the aging
     int64_t meta() const { return meta_; }  ///< see the constructor (read under the gate's lock by any() and Tier)
-    bool ranked() const { return ranked_; }
-    bool expired(double now) const { return deadline_ && now >= *deadline_; }
+    bool ranked() const { return ranked_; } ///< see the constructor (a Tier reads it under the gate's lock)
 
 private:
     friend class FifoGate;
@@ -131,7 +128,8 @@ private:
 class FifoGate {
 public:
     /// the optional order: a smaller tier goes first, ties by arrival; nullptr, the default, is one tier (pure
-    /// arrival order), which is what every gate uses unless an operator set LAMINA_ADMIT_SHORT_FIRST. The function
+    /// arrival order), which is what every gate uses unless LAMINA_ADMIT_SHORT_FIRST is set when the engine builds
+    /// its gates (a restart picks up a change). The function
     /// owns the whole order, re-admissions (ranked false) included: the engine's knob keeps those behind every
     /// ranked place until their age in LAMINA_ADMIT_MAX_WAIT_S joins them to the long class at their own seq, so
     /// they neither pass what waited when they parked, nor re-barge, nor wait unbounded. Read under the gate's
@@ -215,8 +213,8 @@ private:
     std::condition_variable* cv_;
     Tier tier_;
     Clock now_;
-    std::deque<Ticket*> line_;   ///< in join order; ranks are recomputed per decision. n is the server's
-                                 /// concurrency, and every scan here already existed as admit_next's per-tick one.
+    std::deque<Ticket*> line_;   ///< in join order; ranks are recomputed per decision: one scan of the server's
+                                 /// concurrency, cheap next to the engine work a decision releases
     uint64_t next_seq_ = 1;
     bool owned_ = false;         ///< an exclusive line is held (unused by a countable gate: a slot set is not held)
 };
@@ -275,13 +273,6 @@ inline void Ticket::leave() {
     if (gate_ == nullptr) return;
     std::lock_guard<std::mutex> lk(*gate_->mu_);
     gate_->leave_locked(*this);   // idempotent: erasing an absent place is a no-op
-}
-
-inline void Ticket::set_meta(int64_t meta) {
-    if (gate_ == nullptr) return;
-    std::lock_guard<std::mutex> lk(*gate_->mu_);
-    meta_ = meta;
-    gate_->cv_->notify_all();   // the Tier or an any() may now answer differently
 }
 
 inline void Hold::release() {

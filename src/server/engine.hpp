@@ -124,7 +124,7 @@ public:
     virtual uint64_t done_count() const { return dones.load(); }
     /// --batch: each slot - idle (the tokens it holds), reading or decoding (null without batch slots)
     virtual json slots_view() { return nullptr; }
-    /// --batch: requests waiting for the control lines, and those that gave them back to wait for a slot
+    /// --batch: (requests waiting in the control-line queue, requests waiting in the batch-slot queue)
     virtual std::pair<int, int> admission() { return {0, 0}; }
     /// the Monitor's Conversation cache card: the running engine's last CACHE line and `active` (null: the cache is
     /// off, or no engine runs)

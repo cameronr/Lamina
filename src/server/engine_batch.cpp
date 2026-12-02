@@ -550,8 +550,8 @@ bool LaminaEngine::may_go_solo(int64_t left, int times, const std::string& embed
 
 bool LaminaEngine::shorter_waiting(size_t plen) {
     // #656: someone waits with a prompt under half this one's: worth giving way to. Both lines answer, because a
-    // request parked for a slot is waiting for the lines too - closer to what BYIELD means than the one line
-    // wait_lens_ could see. slot_mu_ is already this function's lock, so the two scans cost no new lock.
+    // request parked for a slot is waiting for the lines too - which is what BYIELD means. slot_mu_ is already
+    // this function's lock, so the two scans cost no new lock.
     std::lock_guard<std::mutex> lk(slot_mu_);
     auto half = [plen](const Ticket& t) { return (size_t) t.meta() * 2 <= plen; };
     return ctl_.any(half) || slots_.any(half);
@@ -704,7 +704,10 @@ void LaminaEngine::generate_batched(const std::vector<int32_t>& ids, int64_t max
                         return;
                     {
                         std::lock_guard<std::mutex> lk(slot_mu_);   // the slot the part read will wait in
-                        if (slots_.empty()) {   // a freeing slot goes to the line, never to a reservation, while anyone waits
+                        if (slots_.empty()) {   // a slot is only reserved while nobody stands in its line (a shorter
+                                                // prompt waiting on the control lines alone cannot reserve one), and the
+                                                // leg that does reserve stops quickly (others is its read's stop_when),
+                                                // so a reservation cannot starve whoever queues after it
                             reserved = pick_slot(prompt);
                             if (reserved) {
                                 (*slot_busy_)[(size_t) *reserved] = true;
