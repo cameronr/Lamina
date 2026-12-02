@@ -21,9 +21,10 @@
 // Invariants:
 //   1. no barging. A take is granted only to the front of the line (lowest tier, then lowest seq). A thread that
 //      never took a place gets the line only through try_take(), and try_take() refuses while anybody waits.
-//   2. no lost waiter. The ownership flag and the line change only under the gate's mutex, and every change is
-//      followed by notify_all; acquire() re-checks on its own timer, so a missed wakeup costs one tick, never a
-//      hang. There are no grants in flight: a waiter that abandons cannot strand a token nobody else can pick up.
+//   2. no lost waiter. The ownership flag and the line change only under the gate's mutex, every change notifies
+//      inside it, and acquire() parks on the choice as its predicate: a release cannot land where the wait would
+//      miss it, and the wait's own timer stays what it is for - the hook and heartbeat slice, not a recovery.
+//      There are no grants in flight: a waiter that abandons cannot strand a token nobody else can pick up.
 //   3. no leak. A place is a Ticket and ownership a Hold: not copyable, not movable, their destructors give up
 //      what they hold, so every way out of a scope (fall through, return, throw, cancel) leaves the line.
 //   4. no deadlock. The gate owns no mutex and calls no code of its own while holding one: Hooks run with the
@@ -278,8 +279,9 @@ inline void Hold::release() {
     {
         std::lock_guard<std::mutex> lk(*g.mu_);
         g.owned_ = false;
+        g.cv_->notify_all();   // the front of the line may take now: inside the mutex, so a wait that is about
+                               // to park cannot miss it (its predicate reads the same lock)
     }
-    g.cv_->notify_all();   // the front of the line may take now
 }
 
 inline Hold::~Hold() { release(); }
@@ -308,11 +310,12 @@ inline std::pair<Hold, Abort> FifoGate::acquire(Ticket& place, const Hooks& hook
             }
             double slice = hooks.tick_s > 0.0 ? hooks.tick_s : 10.0;
             if (place.deadline_ && *place.deadline_ - now_locked() < slice) slice = std::max(0.0, *place.deadline_ - now_locked());
+            const double before = now_locked();   // read with the mutex held: the injected Clock's contract
             lk.unlock();
             bool keep = true;
             if (hooks.tick != nullptr) keep = hooks.tick();
-            if (keep && hooks.beat != nullptr && now_locked() - beat_at >= kBeatS) {
-                beat_at = now_locked();
+            if (keep && hooks.beat != nullptr && before - beat_at >= kBeatS) {
+                beat_at = before;
                 keep = hooks.beat();
             }
             lk.lock();
@@ -320,7 +323,12 @@ inline std::pair<Hold, Abort> FifoGate::acquire(Ticket& place, const Hooks& hook
                 leave_locked(place);
                 return {Hold{}, Abort::kGone};
             }
-            cv_->wait_for(lk, std::chrono::duration<double>(slice));
+            // park on the choice itself: a release that landed while the hooks ran, or between taking the lock
+            // back and parking, is seen here at once - without the predicate it would be missed, and since only
+            // the front may take, the whole line would stall until the slice ended
+            cv_->wait_for(lk, std::chrono::duration<double>(slice), [&] {
+                return (place.deadline_ && now_locked() >= *place.deadline_) || (!owned_ && front_locked(place));
+            });
         }
     } catch (...) {
         place.leave();   // a hook that threw: the place is left, the next woken, the exception the caller's own
