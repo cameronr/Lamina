@@ -517,8 +517,16 @@ void Service::run_inner(const std::vector<int32_t>& ids, bool thinking, const js
         if (!par) {
             // #1619: a request waiting for the single turn sends a keep-alive every QUEUE_BEAT_S; a client that left
             // while queued gives its place up. The place is stamped at route accept (cancel.ticket), so the line
-            // orders by when the request was submitted, not by when its prompt finished encoding
-            Ticket place{engine_turn_, deadline, 0, true, cancel.ticket, cancel.queued_at};
+            // orders by when the request was submitted, not by when its prompt finished encoding. A Cancel that
+            // skipped the route stamp draws one here rather than passing 0 into the Ticket: 0 means "the gate's own
+            // counter", a separate number space whose low values would hand that place the front of the line
+            uint64_t seq = cancel.ticket;
+            double at = cancel.queued_at;
+            if (seq == 0) {
+                seq = next_ticket_.fetch_add(1);
+                at = mono_s();
+            }
+            Ticket place{engine_turn_, deadline, 0, true, seq, at};
             auto [held, why] = engine_turn_.acquire(place, FifoGate::Hooks{
                 .tick_s = kQueueBeatS,
                 .tick = [&] { return !cancel.is_set(); },

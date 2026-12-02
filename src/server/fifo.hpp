@@ -98,7 +98,9 @@ public:
     /// `ranked`: false for a re-admission an ordering knob must not lift (a read that gave way, a leg coming back
     /// for the control lines). `seq_override`/`since_override`: sort and age this place by when the caller's work
     /// was submitted rather than by its construction (the solo turn stamps requests at route accept, which closes
-    /// the prompt-encode skew); 0 means "use the gate's own stamp".
+    /// the prompt-encode skew); 0 means "use the gate's own stamp" - that counter is a fallback number space for
+    /// places nothing else numbered, so a caller whose space starts at 1 must never let 0 through: a fallback-drawn
+    /// low seq would sort that place to the line's front.
     Ticket(FifoGate& gate, std::optional<double> deadline = std::nullopt, int64_t meta = 0, bool ranked = true,
            uint64_t seq_override = 0, double since_override = 0);
     Ticket(Ticket&&) = delete;
