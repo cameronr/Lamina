@@ -187,6 +187,7 @@ bool LaminaEngine::take_control(Cancel& cancel, size_t plen, Hold& ctl, bool re_
     // Nobody barges: whoever asked first takes the lines, and the knob's tier only moves who is "first" among the
     // fresh arrivals. A re-admission ranks behind those until its age joins it to the short class at its own place
     // (admit_tier), which keeps BYIELD's promise and still bounds the wait of a leg that holds a slot
+    double beat_at = mono();
     for (;;) {
         Ticket place{ctl_, cancel.queue_deadline, (int64_t) plen, !re_admission};
         auto [held, why] = ctl_.acquire(place, FifoGate::Hooks{
@@ -196,7 +197,7 @@ bool LaminaEngine::take_control(Cancel& cancel, size_t plen, Hold& ctl, bool re_
                 if (!alive() && !starting()) throw EngineDied("the engine stopped while this request waited; it was not sent");
                 return !cancel.is_set();
             },
-            .beat = [&] { beat(); return true; },   // a heartbeat every 10 s, as the engine's own wait
+            .beat = [&] { beat_at = mono(); beat(); return true; },   // a heartbeat every 10 s, as the engine's own wait
         });
         if (why == Abort::kExpired) throw QueueWaitExpired("the inference queue wait deadline expired; retry later");
         if (why == Abort::kGone) return false;
@@ -204,7 +205,19 @@ bool LaminaEngine::take_control(Cancel& cancel, size_t plen, Hold& ctl, bool re_
             ctl = std::move(held);
             return true;
         }
-        // it died (or is being restarted) the moment this got the lines: give them back and keep waiting
+        // it died (or is being restarted) the moment this got the lines: give them back and keep waiting. While
+        // starting() holds, the next acquire grants at once, so the pause and the beat that acquire's sleep path
+        // would have carried live here: upstream slept 0.5 s per retry, and a client through a load keeps its beat
+        const double now = mono();
+        if (now - beat_at >= 10.0) {
+            beat_at = now;
+            beat();
+        }
+        {
+            std::unique_lock<std::mutex> lk(slot_mu_);
+            slot_cv_.wait_for(lk, std::chrono::duration<double>(0.5));
+        }
+        if (cancel.is_set()) return false;
     }
 }
 
