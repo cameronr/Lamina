@@ -832,13 +832,14 @@ void Service::load() {
     }
     bool counted = true;
     try {
-        std::lock_guard<std::timed_mutex> turn(fifo_);
+        Ticket place{engine_turn_, std::nullopt, 0, true, next_ticket_.fetch_add(1), mono_s()};   // a load queues on the turn as requests do, in one number space
+        const Hold turn = engine_turn_.acquire(place).first;
         {
             std::lock_guard<std::mutex> lk(status_mu);
             status["queued"] = status["queued"].get<int64_t>() - 1;
         }
         counted = false;
-        ensure_loaded();
+        ensure_loaded();   // the turn held, no lock of ours held across it
     } catch (...) {
         if (counted) {
             std::lock_guard<std::mutex> lk(status_mu);
@@ -850,8 +851,8 @@ void Service::load() {
 
 std::string Service::unload(std::optional<double> idle_for) {
     // stop the engine between requests: "unloaded", "not loaded" or "busy"
-    std::unique_lock<std::timed_mutex> turn(fifo_, std::try_to_lock);
-    if (!turn.owns_lock()) return "busy";
+    const Hold turn = engine_turn_.try_take();   // "busy" now also when a request merely waits: the 409 already says "running or queued"
+    if (!turn) return "busy";
     if (!engine->alive()) return "not loaded";
     {
         std::lock_guard<std::mutex> lk(status_mu);

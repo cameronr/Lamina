@@ -101,6 +101,7 @@ public:
     std::unique_ptr<PromptEncoder> prompts;
     std::mutex status_mu;
     std::condition_variable admission_changed;
+    std::atomic<uint64_t> next_ticket_{1};   ///< the route-accept stamp (the Exchange draws it, the request's Cancel carries it): the solo turn's line orders by it
     json status = {{"busy", false}, {"queued", 0}};
     std::deque<std::pair<double, int64_t>> rate;   ///< (time, generated) for the live tok/s window
     std::deque<json> history;                      ///< the last finished requests, newest last
@@ -192,11 +193,11 @@ public:
     void run(const std::vector<int32_t>& ids, bool thinking, const json& tools, int64_t max_new, json sampling,
              Cancel& cancel, std::optional<std::string> force, const Sink& sink);
     std::string say_died(const std::exception& e);
-    /// the engine's single turn (an image encode or job takes it as a request does); a client that leaves while
-    /// waiting for it gives its place up (#1999: ClientGone)
-    std::unique_lock<std::timed_mutex> turn(Cancel* cancel = nullptr);
-    /// the turn if it is free now (owns_lock() false: a request has it)
-    std::unique_lock<std::timed_mutex> try_turn() { return std::unique_lock<std::timed_mutex>(fifo_, std::try_to_lock); }
+    /// the engine's single turn (an image encode or job takes it as a request does), in the order the requests
+    /// arrived; a client that leaves while waiting for it gives its place up (#1999: ClientGone)
+    Hold turn(Cancel* cancel = nullptr);
+    /// the turn if nobody holds it and nobody waits for it (false: a request is running or queued)
+    Hold try_turn() { return engine_turn_.try_take(); }
     /// a request is running in the engine's batch slots
     bool slots_busy();
 
@@ -217,7 +218,9 @@ private:
     json note_unreadable_tool_images(json& messages, Cancel* cancel);
     double rate_of(const json& s, const std::deque<std::pair<double, int64_t>>& rt);
 
-    std::timed_mutex fifo_;
+    std::mutex turn_mu_;
+    std::condition_variable turn_cv_;
+    FifoGate engine_turn_{turn_mu_, turn_cv_};   ///< the engine's single turn (was the barging fifo_, a misnomer)
     std::map<const json*, std::pair<json*, std::deque<std::pair<double, int64_t>>*>> live_reqs_;
     std::thread idle_thread_;
     std::atomic<bool> stopping_{false};

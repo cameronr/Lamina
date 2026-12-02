@@ -193,6 +193,8 @@ public:
         : svc(svc), server(server), req(req), res(res) {
         path = req.path;
         while (!path.empty() && path.back() == '/') path.pop_back();
+        ticket = svc.next_ticket_.fetch_add(1);
+        queued_at = mono();
     }
     /// every way out, an exception past do_post's handlers too: what the request held is given back
     ~Exchange() {
@@ -207,6 +209,8 @@ public:
     const httplib::Request& req;
     httplib::Response& res;
     std::string path;
+    uint64_t ticket = 0;                   // the turn line's arrival stamp: drawn at route accept, so prompt encoding and queueing order by submission
+    double queued_at = 0;
     std::shared_ptr<json> record;          // #332: this request's monitor record, when the monitor is on
     std::shared_ptr<Cancel> cancel;        // (before watch: its thread reads it until watch is gone)
     std::shared_ptr<Watch> watch;          // #430 #431: cancels the request when its client hangs up
@@ -341,6 +345,8 @@ public:
     /// #430 #431: the request is cancelled as soon as its client hangs up (checked every 0.5 s)
     Cancel& watch_client() {
         cancel = std::make_shared<Cancel>();
+        cancel->ticket = ticket;      // the request waits from its route accept, not from when its prompt finished
+        cancel->queued_at = queued_at;
         {
             std::lock_guard<std::mutex> lk(svc.status_mu);
             svc.active_cancels.insert(cancel.get());
@@ -1676,8 +1682,8 @@ void do_post(Service& svc, HttpServer& server, const httplib::Request& req, http
                 result = wait_s ? svc.unload_waiting(wait_s) : svc.unload();
                 if (result == "busy") throw ModelBusy("a request is running or queued");
             } else {
-                auto turn = svc.try_turn();
-                if (!turn.owns_lock()) throw ModelBusy("a request is running or queued");
+                const auto turn = svc.try_turn();
+                if (!turn) throw ModelBusy("a request is running or queued");
                 {
                     std::lock_guard<std::mutex> lk(svc.status_mu);
                     if (truthy(jget(svc.status, "busy")) || truthy(jget(svc.status, "queued")))

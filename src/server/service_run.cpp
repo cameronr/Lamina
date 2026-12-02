@@ -30,15 +30,18 @@ int64_t jint(const json& v, int64_t dflt = 0) { return v.is_number() ? v.get<int
 
 }  // namespace
 
-std::unique_lock<std::timed_mutex> Service::turn(Cancel* cancel) {
-    std::unique_lock<std::timed_mutex> held(fifo_, std::defer_lock);
-    if (cancel == nullptr) {
-        held.lock();
-        return held;
-    }
-    while (!held.try_lock_for(std::chrono::milliseconds(250)))
-        if (cancel->is_set()) throw ClientGone();
-    return held;
+Hold Service::turn(Cancel* cancel) {
+    // the engine's turn, in line order: the job-shaped caller's counterpart of a request's own wait (run_inner).
+    // A Cancel that came through a route carries its accept stamp, so encodes queue behind requests that were
+    // waiting before them too; one number space for the whole line (next_ticket_ is the line's own counter)
+    const uint64_t seq = cancel != nullptr && cancel->ticket != 0 ? cancel->ticket : next_ticket_.fetch_add(1);
+    const double at = cancel != nullptr && cancel->ticket != 0 ? cancel->queued_at : mono_s();
+    Ticket place{engine_turn_, std::nullopt, 0, true, seq, at};
+    if (cancel == nullptr) return engine_turn_.acquire(place).first;   // plain blocking: Hooks{} never asks
+    auto [held, why] = engine_turn_.acquire(place, FifoGate::Hooks{
+        .tick_s = 0.25, .tick = [&] { return !cancel->is_set(); }, .beat = nullptr});
+    if (why == Abort::kGone) throw ClientGone();
+    return std::move(held);
 }
 
 bool Service::slots_busy() {
@@ -507,34 +510,33 @@ void Service::run_inner(const std::vector<int32_t>& ids, bool thinking, const js
         active_cancels.erase(&cancel);
         if (!emb.empty()) std::remove(emb.c_str());
     };
-    std::unique_lock<std::timed_mutex> turn(fifo_, std::defer_lock);
+    Hold turn;   // given back by its destructor at the end of run_inner, after the final events: the hand-off lands after the last write
     try {
         if (!par) {
             // #1619: a request waiting for the single turn sends a keep-alive every QUEUE_BEAT_S; a client that left
-            // while queued gives its place up
-            while (!turn.owns_lock()) {
+            // while queued gives its place up. The place is stamped at route accept (cancel.ticket), so the line
+            // orders by when the request was submitted, not by when its prompt finished encoding
+            Ticket place{engine_turn_, deadline, 0, true, cancel.ticket, cancel.queued_at};
+            auto [held, why] = engine_turn_.acquire(place, FifoGate::Hooks{
+                .tick_s = kQueueBeatS,
+                .tick = [&] { return !cancel.is_set(); },
+                .beat = [&] { return sink("ping", nullptr, nullptr); },
+            });
+            turn = std::move(held);
+            if (why == Abort::kExpired) throw QueueWaitExpired("the inference queue wait deadline expired; retry later");
+            if (why == Abort::kGone) {
                 if (cancel.is_set()) throw QueueCancelled("the client disconnected while waiting for the engine");
-                const double left = deadline ? *deadline - mono_s() : kQueueBeatS;
-                if (left <= 0) throw QueueWaitExpired("the inference queue wait deadline expired; retry later");
-                if (turn.try_lock_for(std::chrono::duration<double>(std::min(kQueueBeatS, left)))) {
-                    if (cancel.is_set()) throw QueueCancelled("the client disconnected while waiting for the engine");
-                    if (deadline && mono_s() >= *deadline)
-                        throw QueueWaitExpired("the inference queue wait deadline expired; retry later");
-                } else if (!sink("ping", nullptr, nullptr)) {
-                    leaving = true;
-                    outer_finally();
-                    return;
-                }
+                leaving = true;   // the ping found the client gone: nothing more is sent
+                outer_finally();
+                return;
             }
         }
     } catch (const QueueCancelled&) {
-        if (turn.owns_lock()) turn.unlock();
         outer_finally();
         sink("done", json{{"finish", "cancel"}, {"completion_tokens", 0}, {"reused", 0}, {"timings", nullptr},
                           {"reasoning_tokens", 0}, {"reasoning_recoveries", 0}}, nullptr);
         return;
     } catch (const QueueWaitExpired&) {
-        if (turn.owns_lock()) turn.unlock();
         {
             std::lock_guard<std::mutex> lk(status_mu);
             ++queue_timeouts;
@@ -653,7 +655,8 @@ void Service::run_inner(const std::vector<int32_t>& ids, bool thinking, const js
         if (!par) {
             ensure_loaded();
         } else if (!(loaded() && !(vision != nullptr && !vision->alive()))) {
-            std::lock_guard<std::timed_mutex> load_turn(fifo_);
+            Ticket place{engine_turn_, std::nullopt, 0, true, next_ticket_.fetch_add(1), mono_s()};
+            const Hold load_turn = engine_turn_.acquire(place).first;
             ensure_loaded();
         }
         {
@@ -1011,12 +1014,10 @@ void Service::run_inner(const std::vector<int32_t>& ids, bool thinking, const js
     } catch (...) {
         if (finish == "length") finish = "error";
         bookkeeping();
-        if (turn.owns_lock()) turn.unlock();
         outer_finally();
         throw;
     }
     bookkeeping();
-    if (turn.owns_lock()) turn.unlock();
     outer_finally();
     if (leaving) return;   // nothing more is sent to a client that left
     for (const Event& ev : cut(parser.finish(finish)))

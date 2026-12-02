@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -42,6 +43,10 @@ public:
     /// with batch slots (no turn to wait for): when the wait for the engine ends (a steady-clock second), set by
     /// Service::run and cleared once the request is sent
     std::optional<double> queue_deadline;
+    /// the route's accept stamp (Service's ticket counter and mono() at the Exchange's birth): the solo turn's line
+    /// orders by it, so a request waits from when it was submitted and not from when its prompt finished encoding
+    uint64_t ticket = 0;
+    double queued_at = 0;
     std::function<void()> queue_started;          ///< the request is sent: its row reads "reading"
 
 private:

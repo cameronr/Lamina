@@ -9,6 +9,7 @@
 // the rest of it is read to its DONE).
 #pragma once
 
+#include "fifo.hpp"
 #include "json.hpp"
 #include "process.hpp"
 #include "sync.hpp"
@@ -18,7 +19,6 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
-#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -228,8 +228,15 @@ private:
                           const std::function<bool()>& on_beat);
     void start_batch();   ///< after READY: the slots' state and the line pump
     void pump();
-    bool take_control(Cancel& cancel, size_t plen, std::optional<int64_t> after_epoch, bool is_new,
-                      const std::function<void()>& beat);
+    /// the control lines, in arrival order, with heartbeats; false when the client left and the caller ends the
+    /// request quietly. `ctl` keeps the hold for the leg that reads (it is the `holding` bool it replaces: empty,
+    /// and this does not own the lines). A fresh place per call: a read that gave way re-asks behind everyone
+    /// waiting then (`re_admission`: the ranked flag, so the short-first knob neither lifts it nor lets it barge).
+    bool take_control(Cancel& cancel, size_t plen, Hold& ctl, bool re_admission, const std::function<void()>& beat);
+    /// LAMINA_ADMIT_SHORT_FIRST's order as a Tier: null (one tier) when the knob is unset, and the knob's own
+    /// short/aged classes when it is; shared by both lines so a slot never sits idle while its front waits for
+    /// the control lines
+    static FifoGate::Tier admit_tier();
     void control(Cancel& cancel, const std::function<void(int32_t)>& on_token, const std::function<bool()>& stop_when,
                  const std::function<void()>& on_quiet, const std::function<void()>& beat);
     std::string drain_control(const std::string& until, int born, double timeout_s = 300.0);
@@ -243,11 +250,6 @@ private:
     bool shorter_waiting(size_t plen);
     std::string done_finish() const;
 
-    struct WaitEntry {
-        size_t len;
-        double since;
-        bool ordered;
-    };
     int gen_ = 0;
     std::vector<int> slot_order_;
     std::vector<std::shared_ptr<LineChannel>> slot_q_;
@@ -258,13 +260,13 @@ private:
     std::shared_ptr<std::vector<std::vector<int32_t>>> slot_held_;
     std::vector<double> slot_used_;
     std::vector<json> slot_live_;          ///< /metrics: the request in each slot (null: none)
-    // the admission state is the server's, kept across restarts (#1012: waiters hold it)
+    // the admission state is the server's, kept across restarts (#1012: waiters hold their place)
     std::mutex slot_mu_;
     std::condition_variable slot_cv_;
-    int waiting_ = 0, admitting_ = 0;
-    std::list<WaitEntry*> wait_lens_;
-    int64_t ctl_epoch_ = 0;
-    std::timed_mutex ctl_;                 ///< one admission or solo request on the control lines at a time
+    /// the control lines, and the line waiting for a slot: both over slot_mu_, which is what makes the batch
+    /// admission decision one predicate instead of a race between two locks
+    FifoGate ctl_{slot_mu_, slot_cv_, admit_tier()};
+    FifoGate slots_{slot_mu_, slot_cv_, admit_tier()};
     std::shared_ptr<LineChannel> ctl_lines_;
     std::shared_ptr<LineChannel> loan_lines_;   ///< the engine's answers to LEND / UNLEND (LENT, UNLENT, ERR no loan)
     std::atomic<bool> loan_unanswered_{false};  ///< a LEND or UNLEND got no answer in time: it may still come
