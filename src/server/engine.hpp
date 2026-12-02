@@ -242,7 +242,7 @@ private:
     /// control lines to find its owner. True on claim (slot set), false when the client left; check_deadline
     /// throws on the queue wait's deadline.
     bool wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
-                       const std::function<void()>& check_deadline);
+                       const std::function<void()>& check_deadline, bool re_entry = false);
 
     // queue_slot_test drives the slot wait without an engine process: n slots' state as start_batch() builds it
     // (its channels and pump aside: they only carry lines no test sends, and an unjoined pump would end the test

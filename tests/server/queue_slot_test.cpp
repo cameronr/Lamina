@@ -42,7 +42,7 @@ public:
     bool hold_lines(Cancel& cancel, Hold& lines) { return take_control(cancel, 10, lines, false, [] {}); }
 
     // one waiter's whole stay in the slot line: the slot it claimed, when it came back, and the CPU its thread spent
-    bool get_slot(int& slot, double& cpu, double& until) {
+    bool get_slot(int& slot, double& cpu, double& until, size_t plen = 10, bool re_entry = false) {
         Cancel cancel;
         cancel.queue_deadline = mono() + 120.0;   // generous: a wait that would hit it has already failed
         std::optional<int> s;
@@ -50,7 +50,7 @@ public:
         const double c0 = cpu_ms();
         bool got = false;
         try {
-            got = wait_for_slot(cancel, ctl, std::vector<int32_t>(10, 1), s, [] {}, [] {});
+            got = wait_for_slot(cancel, ctl, std::vector<int32_t>(plen, 1), s, [] {}, re_entry);
         } catch (const std::exception& e) {
             std::printf("  a waiter ended in error: %s\n", e.what());
         }
@@ -118,6 +118,34 @@ int main() {
     check(late_done.load() && late_s >= 0, "and everyone got a slot in the end");
     std::printf("  %-78s %.0f ms (front %.0f ms)\n", "CPU the late waiter cost across its ~4 s of waiting", late_cpu, front_cpu);
     check(front_cpu < 200.0, "and the front slept as well");
+
+    // ---- the knob's view of the slot line (LAMINA_ADMIT_SHORT_FIRST, read at this engine's construction) ----
+    setenv("LAMINA_ADMIT_SHORT_FIRST", "5", 1);
+    Slots eng2;
+    eng2.open(1);
+
+    {   // a leg that comes back for a slot re-joins as a re-admission (ranked false), so the knob cannot lift it
+        // above a fresh arrival the way it lifts long prompts: the first join is ranked, every re-entry is not
+        int t1_s = -1;
+        double c = 0.0, u = 0.0;
+        check(eng2.get_slot(t1_s, c, u, 40), "the first join claims the free slot (a long prompt, ranked)");
+        std::atomic<bool> t1_done{false}, t2_done{false};
+        double t1_at = 0.0, t2_at = 0.0;
+        std::thread t1([&] { int s; t1_done = eng2.get_slot(s, c, u, 40, true); t1_at = u; });   // the leg came back for a slot
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the re-entry took its place first
+        std::thread t2([&] { int s; t2_done = eng2.get_slot(s, c, u, 40); t2_at = u; });         // a fresh arrival
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const double rel_at = wall();
+        eng2.give_back(0);   // one slot frees at a time: whoever the line puts first takes it
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        eng2.give_back(0);
+        t1.join();
+        t2.join();
+        check(t1_done && t2_done, "both waiters finished");
+        check(t2_at > 0.0 && t1_at > t2_at, "the fresh arrival went ahead of the slot line's re-entry");
+        if (t1_done && t2_done)
+            std::printf("  %-78s re-entry %.2f s, fresh %.2f s\n", "claim times after the release", t1_at - rel_at, t2_at - rel_at);
+    }
 
     std::printf("%s\n", g_fail ? "FAILURES" : "all ok");
     return g_fail ? 1 : 0;

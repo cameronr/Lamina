@@ -465,7 +465,8 @@ std::optional<int> LaminaEngine::pick_slot(const std::vector<int32_t>& prompt) {
 }
 
 bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
-                                 const std::function<void()>& check_deadline) {
+                                 const std::function<void()>& check_deadline, bool re_entry) {
+    [[maybe_unused]] const bool was_re_entry = re_entry;   // Q8: not yet honored, every place joins ranked
     // a free slot (they free themselves at BDONE, which needs no control lines): whoever started waiting for one
     // first takes the next that frees (the front of slots_' line claims, and pick_slot's placement stays this
     // prompt's own question: the free list is slot_busy_ alone, so being first is never a dead end). With none
