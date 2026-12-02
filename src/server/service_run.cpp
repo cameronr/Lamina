@@ -510,7 +510,9 @@ void Service::run_inner(const std::vector<int32_t>& ids, bool thinking, const js
         active_cancels.erase(&cancel);
         if (!emb.empty()) std::remove(emb.c_str());
     };
-    Hold turn;   // given back by its destructor at the end of run_inner, after the final events: the hand-off lands after the last write
+    Hold turn;   // given back where the engine is done with the request (both exits below, before the bookkeeping):
+                 // the tail's writes are to the client only, and the response's true last writes happen outside
+                 // run_inner anyway - a stalled reader must not extend the turn, whose next waiter is queued
     try {
         if (!par) {
             // #1619: a request waiting for the single turn sends a keep-alive every QUEUE_BEAT_S; a client that left
@@ -546,7 +548,8 @@ void Service::run_inner(const std::vector<int32_t>& ids, bool thinking, const js
     }
     // ---- the turn is held (one at a time), or not needed (batch slots)
     auto bookkeeping = [&] {
-        // #266: this request's status, history and totals while still holding the turn
+        // #266: this request's status, history and totals - the server's own books, written after the turn is given
+        // back (under status_mu; nothing here speaks to the engine, and a stalled client must not hold the line)
         std::lock_guard<std::mutex> lk(status_mu);
         if (truthy(jget(st, "busy")) && !timed_out) {
             const json last = request_stats(segments);   // only this request's own DONEs count
@@ -1013,10 +1016,12 @@ void Service::run_inner(const std::vector<int32_t>& ids, bool thinking, const js
         }
     } catch (...) {
         if (finish == "length") finish = "error";
+        turn.release();   // the engine is done with this request: the hand-off waits for no bookkeeping or client write
         bookkeeping();
         outer_finally();
         throw;
     }
+    turn.release();
     bookkeeping();
     outer_finally();
     if (leaving) return;   // nothing more is sent to a client that left
