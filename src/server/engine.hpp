@@ -237,10 +237,12 @@ private:
     bool take_control(Cancel& cancel, size_t plen, Hold& ctl, bool re_admission, const std::function<void()>& beat);
 
     /// a free batch slot, as generate's legs wait for one: whoever started waiting first takes the next that
-    /// frees; the control lines are given back while waiting (the caller takes them again for the BGEN). True on
-    /// claim (slot set), false when the client left; check_deadline throws on the queue wait's deadline.
+    /// frees; the control lines are given back while waiting (the caller takes them again for the BGEN), and
+    /// every pass that did not claim sleeps, so the line never spins and a freed slot never waits on the
+    /// control lines to find its owner. True on claim (slot set), false when the client left; check_deadline
+    /// throws on the queue wait's deadline.
     bool wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
-                       const std::function<void()>& check_deadline, const std::function<void()>& beat);
+                       const std::function<void()>& check_deadline);
 
     // queue_slot_test drives the slot wait without an engine process: n slots' state as start_batch() builds it
     // (its channels and pump aside: they only carry lines no test sends, and an unjoined pump would end the test

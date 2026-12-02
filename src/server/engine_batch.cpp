@@ -465,7 +465,7 @@ std::optional<int> LaminaEngine::pick_slot(const std::vector<int32_t>& prompt) {
 }
 
 bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
-                                 const std::function<void()>& check_deadline, const std::function<void()>& beat) {
+                                 const std::function<void()>& check_deadline) {
     // a free slot (they free themselves at BDONE, which needs no control lines): whoever started waiting for one
     // first takes the next that frees (the front of slots_' line claims, and pick_slot's placement stays this
     // prompt's own question: the free list is slot_busy_ alone, so being first is never a dead end). With none
@@ -488,7 +488,6 @@ bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<in
             }
         }
         ctl.release();   // idempotent, and outside the lock on purpose: release takes slot_mu_ itself
-        bool slotless = false;
         {
             std::unique_lock<std::mutex> lk(slot_mu_);
             if (!pick_slot(prompt)) {
@@ -507,14 +506,16 @@ bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<in
                 }
                 reap_orphan_slots();
             }
-            if (!pick_slot(prompt)) {   // ours, and a slot may free before we are back on the lines
-                slotless = true;
-                const double remaining = cancel.queue_deadline ? *cancel.queue_deadline - mono() : 1.0;
-                slot_cv_.wait_for(lk, std::chrono::duration<double>(std::min(1.0, std::max(0.0, remaining))));
-            }
+            // everyone still waiting sleeps here, whether or not a slot is free: only the front of this line may
+            // claim (nobody takes a freed slot ahead of an earlier waiter), so a free slot this pass can only be
+            // the front's, and a waiter that looped back without sleeping would find the same state again and
+            // spin at full speed, hammering this very mutex. The front waits only on this cv, never on the
+            // control lines (given back above, taken again by the caller at the BGEN), so a slot that frees
+            // reaches whoever may take it inside a slice: the line stays honest about its order, and sleeps
+            const double remaining = cancel.queue_deadline ? *cancel.queue_deadline - mono() : 1.0;
+            slot_cv_.wait_for(lk, std::chrono::duration<double>(std::min(1.0, std::max(0.0, remaining))));
         }
         if (cancel.is_set()) return false;
-        if (slotless && !ctl && !take_control(cancel, prompt.size(), ctl, true, beat)) return false;
     }
 }
 
@@ -717,7 +718,7 @@ void LaminaEngine::generate_batched(const std::vector<int32_t>& ids, int64_t max
             }
             json* live = nullptr;
             for (;;) {
-                if (!slot && !wait_for_slot(cancel, ctl, prompt, slot, check_deadline, beat)) return;
+                if (!slot && !wait_for_slot(cancel, ctl, prompt, slot, check_deadline)) return;
                 if (slot && !ctl && !take_control(cancel, prompt.size(), ctl, true, beat)) return;   // claimed without the lines: the BGEN below needs them
                 if (yielded_) {   // it gave way: the others waiting then go first
                     {
