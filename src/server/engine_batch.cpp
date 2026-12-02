@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <charconv>
 #include <cstdio>
 #include <sstream>
 
@@ -320,12 +321,18 @@ std::string LaminaEngine::drain_control(const std::string& until, int born, doub
 }
 
 void LaminaEngine::apply_bdone(const std::vector<std::string>& f) {
-    // BDONE <slot> <produced> <finish> <ms> into this request's figures
+    // BDONE <slot> <produced> <finish> <ms> into this request's figures. A digits()-clean field the count
+    // cannot hold (a corrupt or future-wider engine line) leaves the standing figure: reading it must not
+    // throw, this runs inside cleanup(), and a throw there used to skip the slot's release
     if (f.size() < 5) return;
     json& l = figures();
     l["finish"] = f[3];
     l["decode_ms"] = std::atof(f[4].c_str());
-    if (digits(f[2])) l["generated"] = std::stoll(f[2]);
+    if (digits(f[2])) {
+        long long produced = 0;
+        if (std::from_chars(f[2].data(), f[2].data() + f[2].size(), produced).ec == std::errc())
+            l["generated"] = produced;
+    }
 }
 
 std::string LaminaEngine::bdone_after_eos(int slot, double wait_s) {
@@ -618,15 +625,19 @@ void LaminaEngine::generate_batched(const std::vector<int32_t>& ids, int64_t max
         } catch (const EngineDied&) {
         }
         bool bdone_in = false;
-        if (phase == "slot" && slot && !out.empty() && kEosIds.count(out.back()) && gen_ == born) {
-            const std::string bd = bdone_after_eos(*slot);   // (#1869) the slot's figures, not the admission's
-            if (!bd.empty()) {
-                apply_bdone(split_ws(bd));
-                bdone_in = true;
+        try {   // the books never outrank the release below: a bad line or a failed figures merge may not strand the claim
+            if (phase == "slot" && slot && !out.empty() && kEosIds.count(out.back()) && gen_ == born) {
+                const std::string bd = bdone_after_eos(*slot);   // (#1869) the slot's figures, not the admission's
+                if (!bd.empty()) {
+                    apply_bdone(split_ws(bd));
+                    bdone_in = true;
+                }
             }
+            if (!reused0.is_null()) tl_last["reused"] = reused0;
+            if (!carry.empty()) tl_last = add_carry(carry, tl_last);
+        } catch (const std::exception& e) {
+            say(std::string("[lamina] parallel: the early-end figures failed (") + e.what() + "); the slot is released anyway");
         }
-        if (!reused0.is_null()) tl_last["reused"] = reused0;
-        if (!carry.empty()) tl_last = add_carry(carry, tl_last);
         ctl.release();
         if (reserved) free_slot(*reserved);
         if (slot) {
