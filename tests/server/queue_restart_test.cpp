@@ -22,11 +22,23 @@ void check(bool ok, const std::string& what) {
     if (!ok) ++g_fail;
 }
 
+#ifdef _WIN32   // MSVC has no clock_gettime: GetThreadTimes is the same measurement
+#define NOMINMAX
+#include <windows.h>
+double cpu_ms() {   // this thread's own CPU, so wall-clock waiting cannot inflate it
+    FILETIME creation, exit_, kernel, user;
+    GetThreadTimes(GetCurrentThread(), &creation, &exit_, &kernel, &user);
+    const ULARGE_INTEGER k = {kernel.dwLowDateTime, kernel.dwHighDateTime};
+    const ULARGE_INTEGER u = {user.dwLowDateTime, user.dwHighDateTime};
+    return static_cast<double>(k.QuadPart + u.QuadPart) / 1e4;   // 100 ns units to ms
+}
+#else
 double cpu_ms() {   // this thread's own CPU, so wall-clock waiting cannot inflate it
     timespec ts;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 }
+#endif
 
 class Restarting : public LaminaEngine {
 public:

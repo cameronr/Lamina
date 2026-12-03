@@ -203,10 +203,10 @@ int main() {
                     }
                     cv.wait_for(lk, std::chrono::milliseconds(20));
                 }
+                granted.push_back(w.id);   // record while the claim's lock is held: leave() wakes the next
+                                           // waiter, and its record must never land before this one's
                 lk.unlock();
                 w.t->leave();   // the wait is over: the place goes, which is what admits the next
-                std::lock_guard<std::mutex> lk2(mu);
-                granted.push_back(w.id);
             });
         };
         for (int k = 1; k <= 4; ++k) join(k);

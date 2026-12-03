@@ -92,9 +92,12 @@ class QueueOrdering(unittest.TestCase):
         while time.monotonic() < deadline and any(s.submitted is None or (s.first_token is None and s.error is None)
                                                   for s in streams):
             time.sleep(0.05)
-        got = [s for s in streams if s.first_token is not None]
         self.assertEqual([s.error for s in streams if s.error], [])
-        self.assertGreater(len(got), 20)
+        # every submitted request must produce a token: ordering among the requests that did run would pass
+        # with the six original waiters starved, and starvation is the failure this test exists to catch
+        missing = sorted(s.name for s in streams if s.first_token is None)
+        self.assertEqual(missing, [], "requests that never produced a token: " + ", ".join(missing))
+        got = streams
         t0 = min(s.submitted for s in got)
         order = sorted(got, key=lambda s: s.submitted)
         barges = []

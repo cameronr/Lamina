@@ -25,11 +25,25 @@ void check(bool ok, const std::string& what) {
     if (!ok) ++g_fail;
 }
 
+#ifdef _WIN32   // MSVC has neither clock_gettime nor setenv; the same two measurements, their Windows shapes
+#define NOMINMAX
+#include <windows.h>
+double cpu_ms() {   // this thread's own CPU, so sleeping in a wait cannot inflate it
+    FILETIME creation, exit_, kernel, user;
+    GetThreadTimes(GetCurrentThread(), &creation, &exit_, &kernel, &user);
+    const ULARGE_INTEGER k = {kernel.dwLowDateTime, kernel.dwHighDateTime};
+    const ULARGE_INTEGER u = {user.dwLowDateTime, user.dwHighDateTime};
+    return static_cast<double>(k.QuadPart + u.QuadPart) / 1e4;   // 100 ns units to ms
+}
+void set_env(const char* key, const char* val) { _putenv_s(key, val); }
+#else
 double cpu_ms() {   // this thread's own CPU, so sleeping in a wait cannot inflate it
     timespec ts;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 }
+void set_env(const char* key, const char* val) { setenv(key, val, 1); }
+#endif
 
 double wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -133,20 +147,21 @@ int main() {
     check(front_cpu < 200.0, "and the front slept as well");
 
     // ---- the knob's view of the slot line (LAMINA_ADMIT_SHORT_FIRST, read at this engine's construction) ----
-    setenv("LAMINA_ADMIT_SHORT_FIRST", "5", 1);
+    set_env("LAMINA_ADMIT_SHORT_FIRST", "5");
     Slots eng2;
     eng2.open(1);
 
     {   // a leg that comes back for a slot re-joins as a re-admission (ranked false), so the knob cannot lift it
         // above a fresh arrival the way it lifts long prompts: the first join is ranked, every re-entry is not
         int t1_s = -1;
-        double c = 0.0, u = 0.0;
-        check(eng2.get_slot(t1_s, c, u, 40), "the first join claims the free slot (a long prompt, ranked)");
+        double c1 = 0.0, u1 = 0.0, c2 = 0.0, u2 = 0.0;   // each waiter its own timings: shared ones would race,
+                                                         // and the ordering check could read the other's stamp
+        check(eng2.get_slot(t1_s, c1, u1, 40), "the first join claims the free slot (a long prompt, ranked)");
         std::atomic<bool> t1_done{false}, t2_done{false};
         double t1_at = 0.0, t2_at = 0.0;
-        std::thread t1([&] { int s; t1_done = eng2.get_slot(s, c, u, 40, true); t1_at = u; });   // the leg came back for a slot
+        std::thread t1([&] { int s; t1_done = eng2.get_slot(s, c1, u1, 40, true); t1_at = u1; });   // the leg came back for a slot
         std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the re-entry took its place first
-        std::thread t2([&] { int s; t2_done = eng2.get_slot(s, c, u, 40); t2_at = u; });         // a fresh arrival
+        std::thread t2([&] { int s; t2_done = eng2.get_slot(s, c2, u2, 40); t2_at = u2; });         // a fresh arrival
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         const double rel_at = wall();
         eng2.give_back(0);   // one slot frees at a time: whoever the line puts first takes it
