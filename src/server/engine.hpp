@@ -242,7 +242,9 @@ private:
     /// frees; the control lines are given back while waiting (the caller takes them again for the BGEN), and
     /// every pass that did not claim sleeps, so the line never spins and a freed slot never waits on the
     /// control lines to find its owner. True on claim (slot set), false when the client left; check_deadline
-    /// throws on the queue wait's deadline.
+    /// throws on the queue wait's deadline. `beat` runs through the wait at the engine's own spacing, as the
+    /// control lines' wait's does: it keeps the client's connection alive and notices a gone one (its
+    /// ConsumerLeft ends the wait).
     bool wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
                        const std::function<void()>& check_deadline, bool re_entry = false,
                        const std::function<void()>& beat = {});

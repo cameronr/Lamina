@@ -52,8 +52,14 @@ public:
     std::function<void()> queue_started;          ///< the request is sent: its row reads "reading"
 
     /// the solo line's ticket number for one generation round: the first round rides the route's accept stamp
+    /// (the line then orders the request by when it was submitted, and the pre-generation turns for the image
+    /// encoder hold the same seat); every later round (a run_with_mcp continuation, which gives the turn back
+    /// between rounds) draws a fresh number and re-joins at the back, like every other re-admission - a kept
+    /// head start would let a tool loop keep displacing everyone queued since its first round. A Cancel that
+    /// never got a route stamp draws from `next` on its first round too: the Ticket's 0 sorts before every
+    /// real ticket and would hand that place the front of the line
     void next_round_ticket(std::atomic<uint64_t>& next, double now_s, uint64_t& seq, double& at) {
-        if (ticket != 0) {
+        if (ticket != 0 && !ticket_spent) {
             seq = ticket;
             at = queued_at;
         } else {

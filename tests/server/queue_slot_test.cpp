@@ -211,11 +211,12 @@ int main() {
         std::atomic<int> beats{0};
         std::atomic<bool> got{false};
         std::thread w([&] { int s; got = eng4.wait_slot_beat(s, u, beats, false); });
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2200));   // the wait wakes on 1 s slices, so two
+                                                                        // beats must have landed by here
         eng4.give_back(0);   // the waiter is the line's front: it claims on the wake
         w.join();
         check(got, "the beating waiter took the freed slot");
-        check(beats >= 2, "and it beat through the wait (0.2 s apart across 1 s of busy)");
+        check(beats >= 2, "and it beat through the wait (1 s slices across 2.2 s of busy)");
         std::atomic<int> beats2{0};
         const bool got2 = eng4.wait_slot_beat(held, u, beats2, true);   // the first beat finds the client gone
         check(beats2 > 0 && !got2, "a beat that finds the client gone ends the wait");

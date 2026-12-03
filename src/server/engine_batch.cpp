@@ -92,6 +92,10 @@ json LaminaEngine::last_figures() const { return batch_ ? tl_last : last; }
 uint64_t LaminaEngine::done_count() const { return batch_ ? tl_dones : dones.load(); }
 
 void LaminaEngine::start_batch() {
+    // The slot line's waiters and claimants read all of this under slot_mu_; take it across the whole rebuild so
+    // no claimant ever sees half-new arrays (a claim made against the old vector and a busy flag set in the new
+    // one is exactly how a slot ends up owned by two requests)
+    std::lock_guard<std::mutex> slot_lk(slot_mu_);
     slot_order_.clear();
     for (int b = 0; b < batch_; ++b) slot_order_.push_back(b);
     slot_q_.clear();
@@ -470,7 +474,7 @@ std::optional<int> LaminaEngine::pick_slot(const std::vector<int32_t>& prompt) {
 
 bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
                                  const std::function<void()>& check_deadline, bool re_entry,
-                                 const std::function<void()>& /*beat*/) {   // the fix gives this loop its heartbeat
+                                 const std::function<void()>& beat) {
     // a free slot (they free themselves at BDONE, which needs no control lines): whoever started waiting for one
     // first takes the next that frees (the front of slots_' line claims, and pick_slot's placement stays this
     // prompt's own question: the free list is slot_busy_ alone, so being first is never a dead end). With none
@@ -482,6 +486,7 @@ bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<in
     // generate built it
     const Ticket place{slots_, std::nullopt, (int64_t) prompt.size(), !re_entry};   // no deadline: check_deadline() is the request's own
     bool admit_said = false;
+    double beat_at = mono();
     for (;;) {
         check_deadline();
         {
@@ -532,6 +537,19 @@ bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<in
             slot_cv_.wait_for(lk, std::chrono::duration<double>(std::min(1.0, std::max(0.0, remaining))));
         }
         if (cancel.is_set()) return false;
+        if (mono() - beat_at >= slot_beat_s_) {   // as the control lines' wait keeps its heartbeat: a client queued
+                                                   // behind busy slots keeps hearing from the server (an idle timeout
+                                                   // on the way would otherwise end it mid-line), and a client that
+                                                   // left is noticed here - the engine's own beat throws when its
+                                                   // listener stopped reading, and that ends the wait like any other
+                                                   // client-left, before the claim rather than after it
+            try {
+                beat();
+            } catch (const ConsumerLeft&) {
+                return false;
+            }
+            beat_at = mono();
+        }
     }
 }
 
@@ -609,6 +627,13 @@ void LaminaEngine::generate_batched(const std::vector<int32_t>& ids, int64_t max
     };
     auto cleanup = [&] {
         // a consumer that left early (or an error): the engine and this server stay in step
+        if (gen_ != born) {   // #1012's rule, for the slot legs: start_batch() replaced the slot arrays and cleared
+                              // the claims, so this handle names the old run's slot - writing it would free or hold
+                              // a slot that is somebody else's now, and past a smaller slot count it would write
+                              // outside the new vectors. The old run's slot ended with the old engine
+            slot.reset();
+            reserved.reset();
+        }
         try {
             if ((phase == "solo" || phase == "admit") && (gen_ != born || !alive())) phase = "none";   // #1012: gone
             if ((phase == "solo" || phase == "admit") && ctl_erred_) phase = "none";   // #1059: no DONE follows an ERR
@@ -742,7 +767,7 @@ void LaminaEngine::generate_batched(const std::vector<int32_t>& ids, int64_t max
             }
             json* live = nullptr;
             for (;;) {
-                if (!slot && !wait_for_slot(cancel, ctl, prompt, slot, check_deadline, slot_rejoin)) return;
+                if (!slot && !wait_for_slot(cancel, ctl, prompt, slot, check_deadline, slot_rejoin, beat)) return;
                 slot_rejoin = true;   // any later join of this line is a leg coming back for a slot, not a first ask
                 if (slot && !ctl && !take_control(cancel, prompt.size(), ctl, true, beat)) return;   // claimed without the lines: the BGEN below needs them
                 if (yielded_) {   // it gave way: the others waiting then go first
