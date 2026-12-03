@@ -208,7 +208,10 @@ def test():
     # the server's python tests: the mock engine answers from its scripts, but the tokenizer (and the queue
     # ordering test) read a real model file, so they run wherever LAMINA_TEST_GGUF names one
     if os.environ.get("LAMINA_TEST_GGUF"):
-        run([sys.executable, "-m", "unittest", "discover", "-s", "tests/server", "-p", "test_*.py"], cwd=ROOT, env=env())
+        # server_exe() defaults to build/, and this script builds into build-portable: name the built one
+        e = env()
+        e["LAMINA_SERVER"] = str(BUILD / ("lamina-server.exe" if WIN else "lamina-server"))
+        run([sys.executable, "-m", "unittest", "discover", "-s", "tests/server", "-p", "test_*.py"], cwd=ROOT, env=e)
     else:
         print("[ci] LAMINA_TEST_GGUF names no model: skipping the server's python tests (they need a GGUF for the tokenizer)")
 
