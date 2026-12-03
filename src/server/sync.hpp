@@ -47,7 +47,21 @@ public:
     /// orders by it, so a request waits from when it was submitted and not from when its prompt finished encoding
     uint64_t ticket = 0;
     double queued_at = 0;
+    /// true once the first generation round has taken the solo line's ticket (see next_round_ticket)
+    bool ticket_spent = false;
     std::function<void()> queue_started;          ///< the request is sent: its row reads "reading"
+
+    /// the solo line's ticket number for one generation round: the first round rides the route's accept stamp
+    void next_round_ticket(std::atomic<uint64_t>& next, double now_s, uint64_t& seq, double& at) {
+        if (ticket != 0) {
+            seq = ticket;
+            at = queued_at;
+        } else {
+            seq = next.fetch_add(1);
+            at = now_s;
+        }
+        ticket_spent = true;
+    }
 
 private:
     std::atomic<bool> flag_{false};

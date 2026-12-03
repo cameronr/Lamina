@@ -58,6 +58,9 @@ struct EngineDied : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 /// the engine said nothing for too long, or did not finish after a STOP: it was ended
+/// the consumer stopped reading (a stop token, a stop string, a client that left): the request ends early
+struct ConsumerLeft {};
+
 struct EngineSilent : EngineDied {
     using EngineDied::EngineDied;
 };
@@ -241,7 +244,8 @@ private:
     /// control lines to find its owner. True on claim (slot set), false when the client left; check_deadline
     /// throws on the queue wait's deadline.
     bool wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
-                       const std::function<void()>& check_deadline, bool re_entry = false);
+                       const std::function<void()>& check_deadline, bool re_entry = false,
+                       const std::function<void()>& beat = {});
 
     // queue_slot_test drives the slot wait without an engine process: n slots' state as start_batch() builds it
     // (its channels and pump aside: they only carry lines no test sends, and an unjoined pump would end the test
@@ -262,6 +266,8 @@ private:
         }
         slot_cv_.notify_all();
     }
+
+    void test_slot_beat_s(double s) { slot_beat_s_ = s; }   // the slot wait's heartbeat spacing, for beat-count tests
 
     // and the figures an engine line writes, so queue_slot_test can feed one a malformed BDONE the way the
     // pump and cleanup do: a parse that threw used to skip the caller's slot release
@@ -298,6 +304,7 @@ private:
     // the admission state is the server's, kept across restarts (#1012: waiters hold their place)
     std::mutex slot_mu_;
     std::condition_variable slot_cv_;
+    double slot_beat_s_ = 10.0;          ///< the slot wait's heartbeat spacing, as the control lines' wait has it
     /// the control lines, and the line waiting for a slot: both over slot_mu_, which is what makes the batch
     /// admission decision one predicate instead of a race between two locks
     FifoGate ctl_{slot_mu_, slot_cv_, admit_tier()};

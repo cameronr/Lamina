@@ -50,9 +50,6 @@ int64_t admit_short_first() {
     }
 }
 
-/// the consumer stopped reading (a stop token, a stop string, a client that left): the request ends early
-struct ConsumerLeft {};
-
 thread_local json tl_last = json::object();
 thread_local uint64_t tl_dones = 0;
 
@@ -472,7 +469,8 @@ std::optional<int> LaminaEngine::pick_slot(const std::vector<int32_t>& prompt) {
 }
 
 bool LaminaEngine::wait_for_slot(Cancel& cancel, Hold& ctl, const std::vector<int32_t>& prompt, std::optional<int>& slot,
-                                 const std::function<void()>& check_deadline, bool re_entry) {
+                                 const std::function<void()>& check_deadline, bool re_entry,
+                                 const std::function<void()>& /*beat*/) {   // the fix gives this loop its heartbeat
     // a free slot (they free themselves at BDONE, which needs no control lines): whoever started waiting for one
     // first takes the next that frees (the front of slots_' line claims, and pick_slot's placement stays this
     // prompt's own question: the free list is slot_busy_ alone, so being first is never a dead end). With none

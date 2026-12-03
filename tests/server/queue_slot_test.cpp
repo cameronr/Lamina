@@ -54,6 +54,7 @@ public:
 
     void open(int n) { test_open_slots(n); }
     void give_back(int b) { test_free_slot(b); }
+    void beat_s(double s) { test_slot_beat_s(s); }
     bool hold_lines(Cancel& cancel, Hold& lines) { return take_control(cancel, 10, lines, false, [] {}); }
 
     // engine lines into figures, the way the pump and cleanup hand them over
@@ -82,6 +83,28 @@ public:
             std::printf("  a waiter ended in error: %s\n", e.what());
         }
         cpu = cpu_ms() - c0;
+        until = wall();
+        if (got) slot = *s;
+        return got;
+    }
+
+    // the wait with a beat callback, the way generate's legs hand one in
+    bool wait_slot_beat(int& slot, double& until, std::atomic<int>& beats, bool client_gone) {
+        Cancel cancel;
+        cancel.queue_deadline = mono() + 5.0;   // generous: a wait that runs this long has already failed
+        std::optional<int> s;
+        Hold ctl;
+        bool got = false;
+        auto check_deadline = [&cancel] {
+            if (cancel.queue_deadline && mono() >= *cancel.queue_deadline)
+                throw std::runtime_error("the beating waiter's own deadline expired");
+        };
+        try {
+            got = wait_for_slot(cancel, ctl, std::vector<int32_t>(40, 1), s, check_deadline, false,
+                                 [&] { ++beats; if (client_gone) throw ConsumerLeft(); });
+        } catch (const std::exception& e) {
+            std::printf("  a beating waiter ended in error: %s\n", e.what());
+        }
         until = wall();
         if (got) slot = *s;
         return got;
@@ -173,6 +196,48 @@ int main() {
         check(t2_at > 0.0 && t1_at > t2_at, "the fresh arrival went ahead of the slot line's re-entry");
         if (t1_done && t2_done)
             std::printf("  %-78s re-entry %.2f s, fresh %.2f s\n", "claim times after the release", t1_at - rel_at, t2_at - rel_at);
+    }
+
+    // ---- the beat through a slot wait: the control lines' wait kept its heartbeat when that wait moved into a
+    // line, and the slot line lost it. A client queued behind busy slots must keep hearing from the server, and
+    // a beat that finds the client gone must end the wait there, not only after a claim
+    {
+        Slots eng4;
+        eng4.open(1);
+        eng4.beat_s(0.2);
+        int held = -1;
+        double c = 0.0, u = 0.0;
+        check(eng4.get_slot(held, c, u, 40), "the one slot is taken: everyone else waits now");
+        std::atomic<int> beats{0};
+        std::atomic<bool> got{false};
+        std::thread w([&] { int s; got = eng4.wait_slot_beat(s, u, beats, false); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        eng4.give_back(0);   // the waiter is the line's front: it claims on the wake
+        w.join();
+        check(got, "the beating waiter took the freed slot");
+        check(beats >= 2, "and it beat through the wait (0.2 s apart across 1 s of busy)");
+        std::atomic<int> beats2{0};
+        const bool got2 = eng4.wait_slot_beat(held, u, beats2, true);   // the first beat finds the client gone
+        check(beats2 > 0 && !got2, "a beat that finds the client gone ends the wait");
+    }
+
+    // ---- the solo line's ticket drawer: the first generation round rides the route's accept stamp, and a later
+    // round of the same request (a tool-loop continuation, which gave the turn back between rounds) draws a
+    // fresh number and re-joins at the back, like every other re-admission
+    {
+        std::atomic<uint64_t> next{100};
+        Cancel c;
+        c.ticket = 7;
+        c.queued_at = 555.0;
+        uint64_t seq = 0;
+        double at = 0.0;
+        c.next_round_ticket(next, 900.0, seq, at);
+        check(seq == 7 && at == 555.0, "the first round keeps the route's accept stamp");
+        c.next_round_ticket(next, 901.0, seq, at);
+        check(seq == 100 && at == 901.0, "a continuation draws fresh: the seat at the back, not the kept one");
+        Cancel bare;
+        bare.next_round_ticket(next, 902.0, seq, at);
+        check(seq == 101 && at == 902.0, "a Cancel without a route stamp never passes 0 into the Ticket");
     }
 
     // ---- the figures a BDONE line writes: one malformed field must not throw (this parse runs inside
